@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHANNEL_ID = os.environ.get("TELEGRAM_CHAT_ID")
-GROUP_ID = os.environ.get("TELEGRAM_GROUP_ID")
+GROUP_ID = os.environ.get("TELEGRAM_GROUP_ID") or "-1005901346519"
 
 FEED_URLS = [
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
@@ -36,6 +36,8 @@ def parse_number(val: str | None) -> float | None:
     if not match:
         return None
     num = float(match.group())
+    if "%" in cleaned:
+        return num
     if cleaned.endswith(("K", "k")):
         return num * 1_000
     if cleaned.endswith(("M", "m")):
@@ -46,11 +48,6 @@ def parse_number(val: str | None) -> float | None:
 
 
 def predict_currency_bias(ev: dict) -> dict:
-    """
-    برآورد جهتی اثر خبر روی ارز مربوطه بر اساس:
-    1) مقایسه Forecast و Previous
-    2) نوع شاخص اقتصادی (مثلاً تورم، نرخ بهره، بیکاری، اشتغال، GDP، PMI)
-    """
     title_l = (ev.get("title") or "").strip().lower()
     country = (ev.get("country") or "").strip().upper() or "ارز"
     forecast_raw = (ev.get("forecast") or "").strip()
@@ -59,10 +56,8 @@ def predict_currency_bias(ev: dict) -> dict:
     f_num = parse_number(forecast_raw)
     p_num = parse_number(previous_raw)
 
-    # در شاخص بیکاری/مدعیان بیکاری، عدد کمتر یعنی بهبود وضعیت (مثبت برای ارز)
     is_inverse = any(k in title_l for k in ["unemployment", "jobless", "claims"])
 
-    # تعیین جهت بر اساس مقایسه Forecast با Previous
     bias_direction = "نامشخص (نیاز به عدد واقعی)"
     bias_emoji = "⚖️"
     reason_parts = []
@@ -105,7 +100,6 @@ def predict_currency_bias(ev: dict) -> dict:
             "عدد پیش‌بینی یا قبلی به صورت عددی مشخص نیست؛ جهت حرکت به لحن خبر یا عدد واقعی بستگی دارد."
         )
 
-    # توضیح سناریوی انتشار عدد واقعی (Actual)
     if any(k in title_l for k in ["cpi", "inflation", "pce"]):
         scenario = f"اگر Actual > Forecast باشد معمولاً {country} تقویت می‌شود و اگر Actual < Forecast باشد {country} می‌تواند تضعیف شود."
     elif any(k in title_l for k in [
