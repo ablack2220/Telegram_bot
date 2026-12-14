@@ -51,26 +51,30 @@ SESSION_INFO = {
     "Sydney": {
         "fa_name": "سیدنی (استرالیا)",
         "emoji": "🇦🇺",
-        "pairs": "AUD/USD, NZD/USD, AUD/JPY",
-        "note": "آغاز سشن اقیانوسیه؛ معمولاً نوسان ملایم تا متوسط دارد.",
+        "currencies": ["AUD (دلار استرالیا)", "NZD (دلار نیوزیلند)", "JPY (ین ژاپن)"],
+        "pairs": ["AUD/USD", "NZD/USD", "AUD/JPY", "NZD/JPY"],
+        "note": "آغاز هفته/روز معاملاتی اقیانوسیه؛ معمولاً نوسان آرام تا متوسط دارد.",
     },
     "Tokyo": {
         "fa_name": "توکیو (آسیا)",
         "emoji": "🇯🇵",
-        "pairs": "USD/JPY, EUR/JPY, GBP/JPY, AUD/USD",
-        "note": "آغاز سشن آسیا؛ اغلب محدوده‌های اولیه روز در این بازه شکل می‌گیرند.",
+        "currencies": ["JPY (ین ژاپن)", "AUD (دلار استرالیا)", "NZD (دلار نیوزیلند)", "CNY/آسیایی"],
+        "pairs": ["USD/JPY", "EUR/JPY", "GBP/JPY", "AUD/JPY", "AUD/USD"],
+        "note": "آغاز سشن آسیا؛ اغلب محدوده‌های اولیه روز در این ساعات شکل می‌گیرند.",
     },
     "London": {
         "fa_name": "لندن (اروپا)",
         "emoji": "🇬🇧",
-        "pairs": "EUR/USD, GBP/USD, USD/CHF, EUR/GBP",
-        "note": "ورود نقدینگی بالا و افزایش نوسان؛ حرکت‌های شکست محدوده آسیایی در این ساعت رایج است.",
+        "currencies": ["EUR (یورو)", "GBP (پوند انگلیس)", "CHF (فرانک سوئیس)"],
+        "pairs": ["EUR/USD", "GBP/USD", "EUR/GBP", "EUR/JPY", "GBP/JPY", "USD/CHF"],
+        "note": "ورود نقدینگی سنگین و افزایش نوسان؛ حرکت‌های شکست محدوده آسیایی رایج است.",
     },
     "New York": {
         "fa_name": "نیویورک (آمریکا)",
         "emoji": "🇺🇸",
-        "pairs": "EUR/USD, GBP/USD, USD/CAD, XAU/USD",
-        "note": "پرنوسان‌ترین ساعات بازار (به‌ویژه در زمان هم‌پوشانی با لندن و انتشار داده‌های مهم).",
+        "currencies": ["USD (دلار آمریکا)", "CAD (دلار کانادا)", "EUR/GBP (در هم‌پوشانی)"],
+        "pairs": ["EUR/USD", "GBP/USD", "USD/CAD", "USD/JPY", "USD/CHF", "XAU/USD"],
+        "note": "پرنوسان‌ترین ساعات بازار (به‌ویژه هم‌پوشانی با لندن و انتشار داده‌های مهم آمریکا).",
     },
 }
 
@@ -113,6 +117,24 @@ def broadcast_message(text: str) -> None:
         raise RuntimeError("ارسال به همه مقصدها با خطا مواجه شد: " + " | ".join(errors))
 
 
+def format_session_message(session_key: str, open_dt_tehran: datetime, open_dt_utc: datetime) -> str:
+    info = SESSION_INFO[session_key]
+    tehran_open_str = open_dt_tehran.strftime("%H:%M")
+    utc_open_str = open_dt_utc.strftime("%H:%M")
+
+    currencies_lines = "\n".join(f"  • {c}" for c in info["currencies"])
+    pairs_text = "، ".join(info["pairs"])
+
+    return (
+        f"{info['emoji']} <b>بازگشایی سشن {info['fa_name']}</b>\n\n"
+        f"🕒 <b>ساعت آغاز (تهران):</b> <code>{tehran_open_str}</code> (UTC: <code>{utc_open_str}</code>)\n\n"
+        f"💵 <b>ارزهای مرتبط با سشن:</b>\n"
+        f"{currencies_lines}\n\n"
+        f"💱 <b>جفت‌ارزهای شاخص:</b> <code>{pairs_text}</code>\n"
+        f"📌 <i>نکته:</i> {info['note']}"
+    )
+
+
 def main() -> None:
     now_utc = datetime.now(timezone.utc)
     now_tehran = now_utc.astimezone(TEHRAN_TZ)
@@ -129,26 +151,21 @@ def main() -> None:
         if weekday == 6 and session_key != "Sydney":
             continue
         if now_utc.hour == open_hour and now_utc.minute < 15:
-            opened_now.append(session_key)
+            opened_now.append((session_key, open_hour))
 
     print(
         f"UTC: {now_utc.strftime('%Y-%m-%d %H:%M')} | "
-        f"Tehran: {now_tehran.strftime('%H:%M')} | Opened: {opened_now}"
+        f"Tehran: {now_tehran.strftime('%H:%M')} | "
+        f"Opened: {[s for s, _ in opened_now]}"
     )
 
     if not opened_now:
         return
 
-    for key in opened_now:
-        info = SESSION_INFO[key]
-        tehran_time = now_tehran.strftime("%H:%M")
-        utc_time = now_utc.strftime("%H:%M")
-        msg = (
-            f"{info['emoji']} <b>بازگشایی سشن {info['fa_name']}</b>\n\n"
-            f"🕒 ساعت تهران: <code>{tehran_time}</code> | UTC: <code>{utc_time}</code>\n"
-            f"💱 جفت‌ارزهای فعال: <code>{info['pairs']}</code>\n"
-            f"📌 <i>نکته:</i> {info['note']}"
-        )
+    for session_key, open_hour in opened_now:
+        open_dt_utc = now_utc.replace(hour=open_hour, minute=0, second=0, microsecond=0)
+        open_dt_tehran = open_dt_utc.astimezone(TEHRAN_TZ)
+        msg = format_session_message(session_key, open_dt_tehran, open_dt_utc)
         broadcast_message(msg)
 
 
