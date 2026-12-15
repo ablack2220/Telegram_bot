@@ -235,6 +235,7 @@ def main() -> None:
     today_str = now_tehran.strftime("%Y-%m-%d")
     watched_set = get_watched_set()
     state = load_state(today_str)
+    mode = os.environ.get("RUN_MODE", "periodic").lower()
 
     today_events = []
     for ev in events:
@@ -249,9 +250,9 @@ def main() -> None:
             today_events.append((dt, ev))
 
     today_events.sort(key=lambda x: x[0])
-    print(f"Today events ({today_str}): {len(today_events)}")
 
     upcoming_alerts = []
+    new_alert_keys = []
     for dt, ev in today_events:
         if ev.get("impact") != "High":
             continue
@@ -270,20 +271,28 @@ def main() -> None:
                 f"📊 پیش‌بینی: <code>{forecast}</code> | قبلی: <code>{previous}</code>\n"
                 f"🛡️ <i>چک‌لیست:</i> وضعیت حد ضرر و حجم را بررسی کن؛ از ورود هیجانی در ثانیه‌های اول بپرهیز."
             )
-            state["sent_alerts"].append(event_key)
+            new_alert_keys.append(event_key)
+
+    print(
+        f"Tehran time: {now_tehran.strftime('%Y-%m-%d %H:%M:%S')} | "
+        f"RUN_MODE: {mode} | "
+        f"Today events: {len(today_events)} | "
+        f"Upcoming alerts found: {len(upcoming_alerts)}"
+    )
 
     if upcoming_alerts:
         send_chunked(upcoming_alerts)
+        state["sent_alerts"].extend(new_alert_keys)
 
-    mode = os.environ.get("RUN_MODE", "periodic").lower()
     if mode == "periodic":
+        slot_label = now_tehran.strftime("%H:%M")
         if not today_events:
             send_telegram_message(
-                f"📅 <b>تقویم اقتصادی امروز ({today_str})</b>\n\n"
+                f"📅 <b>تقویم اقتصادی امروز ({today_str}) — نوبت {slot_label}</b>\n\n"
                 f"خبری با وضعیت زرد، نارنجی یا قرمز برای امروز ثبت نشده است."
             )
         else:
-            blocks = [f"📊 <b>تقویم اقتصادی و تحلیل امروز ({today_str})</b>\n"]
+            blocks = [f"📊 <b>تقویم اقتصادی و تحلیل امروز ({today_str}) — نوبت {slot_label}</b>\n"]
             for dt, ev in today_events:
                 blocks.append(format_event_block(dt, ev, watched_set))
             send_chunked(blocks)
