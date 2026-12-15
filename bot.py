@@ -7,14 +7,12 @@ import requests
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+GROUP_ID = os.environ.get("TELEGRAM_GROUP_ID", "-1005901346519")
 
-# ارزهای مورد علاقه (با کاما جدا کن؛ برای همه ارزها خالی بگذار "")
 WATCH_CURRENCIES_RAW = os.environ.get("WATCH_CURRENCIES", "USD,EUR,GBP,CAD,JPY,AUD,NZD,CHF")
 ONLY_WATCHED = os.environ.get("ONLY_WATCHED", "false").lower() == "true"
 
-# بازه هشدار قبل از خبر مهم (به دقیقه)
 ALERT_WINDOW_MINUTES = 30
-
 STATE_FILE = "state.json"
 
 FEED_URLS = [
@@ -35,6 +33,16 @@ IMPACT_LABEL = {
     "Medium": "اهمیت متوسط (نارنجی)",
     "Low": "اهمیت پایین (زرد)",
 }
+
+
+def get_target_chat_ids() -> list[str]:
+    targets = []
+    for raw in (CHAT_ID, GROUP_ID):
+        if raw:
+            val = raw.strip()
+            if val and val not in targets:
+                targets.append(val)
+    return targets
 
 
 def load_state(today_str: str) -> dict:
@@ -77,6 +85,8 @@ def parse_number(val: str | None) -> float | None:
     if not match:
         return None
     num = float(match.group())
+    if "%" in cleaned:
+        return num
     if cleaned.endswith(("K", "k")):
         return num * 1_000
     if cleaned.endswith(("M", "m")):
@@ -133,16 +143,21 @@ def analyze_event(ev: dict) -> str:
 
 
 def send_telegram_message(text: str) -> None:
+    targets = get_target_chat_ids()
+    if not targets:
+        raise ValueError("هیچ مقصد معتبری در TELEGRAM_CHAT_ID یا GROUP_ID پیدا نشد.")
+
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    resp = requests.post(url, json=payload, timeout=20)
-    print("Telegram status:", resp.status_code, resp.text)
-    resp.raise_for_status()
+    for chat_id in targets:
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        resp = requests.post(url, json=payload, timeout=20)
+        print(f"Telegram status for {chat_id}:", resp.status_code, resp.text)
+        resp.raise_for_status()
 
 
 def send_chunked(blocks: list[str]) -> None:
@@ -211,8 +226,8 @@ def format_event_block(dt: datetime, ev: dict, watched_set: set[str]) -> str:
 
 
 def main() -> None:
-    if not TOKEN or not CHAT_ID:
-        raise ValueError("TELEGRAM_TOKEN یا TELEGRAM_CHAT_ID تنظیم نشده است.")
+    if not TOKEN or not get_target_chat_ids():
+        raise ValueError("TELEGRAM_TOKEN یا آیدی مقصد تنظیم نشده است.")
 
     events = fetch_events()
     tehran_tz = timezone(timedelta(hours=3, minutes=30))
@@ -236,7 +251,6 @@ def main() -> None:
     today_events.sort(key=lambda x: x[0])
     print(f"Today events ({today_str}): {len(today_events)}")
 
-    # 1) هشدار قبل از خبر مهم (High) در بازه 0 تا ALERT_WINDOW_MINUTES دقیقه آینده
     upcoming_alerts = []
     for dt, ev in today_events:
         if ev.get("impact") != "High":
@@ -261,7 +275,6 @@ def main() -> None:
     if upcoming_alerts:
         send_chunked(upcoming_alerts)
 
-    # 2) گزارش دوره‌ای تقویم روزانه (هر 6 ساعت یا اجرای دستی)
     mode = os.environ.get("RUN_MODE", "periodic").lower()
     if mode == "periodic":
         if not today_events:
@@ -275,7 +288,6 @@ def main() -> None:
                 blocks.append(format_event_block(dt, ev, watched_set))
             send_chunked(blocks)
 
-    # 3) گزارش پایان‌روز برای ژورنال معاملاتی (بعد از ساعت 22:30 تهران، یک‌بار در روز)
     if (now_tehran.hour > 22 or (now_tehran.hour == 22 and now_tehran.minute >= 30)) and not state["eod_sent"]:
         high_count = sum(1 for _, e in today_events if e.get("impact") == "High")
         med_count = sum(1 for _, e in today_events if e.get("impact") == "Medium")
