@@ -2,7 +2,14 @@ name: Forex Sessions Alert
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    # توکیو: 03:30 تهران = 00:00 UTC
+    - cron: '0 0 * * 1-5'
+    # لندن: 11:30 تهران = 08:00 UTC
+    - cron: '0 8 * * 1-5'
+    # نیویورک: 16:30 تهران = 13:00 UTC
+    - cron: '0 13 * * 1-5'
+    # سیدنی: 23:30 تهران = 20:00 UTC (یکشنبه تا پنجشنبه به وقت UTC)
+    - cron: '0 20 * * 0-4'
   workflow_dispatch:
 
 jobs:
