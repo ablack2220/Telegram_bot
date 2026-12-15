@@ -42,13 +42,14 @@ jobs:
           MIN_UTC=$(date -u +%M)
           TOTAL_MIN=$((10#$HOUR_UTC * 60 + 10#$MIN_UTC))
 
-          # پنجره‌های ۱۰ دقیقه‌ای برای 05:30، 11:30 و 14:30 UTC
+          # پنجره‌های ۱۵ دقیقه‌ای برای 05:30، 11:30 و 14:30 UTC
+          # تا اگر cron تا ۱۵ دقیقه تاخیر داشت، باز هم گزارش periodic ارسال شود
           IN_PERIODIC_WINDOW=false
           for target_hm in "5:30" "11:30" "14:30"; do
             t_hour="${target_hm%%:*}"
             t_min="${target_hm##*:}"
             target_min=$((10#$t_hour * 60 + 10#$t_min))
-            if [ "$TOTAL_MIN" -ge "$target_min" ] && [ "$TOTAL_MIN" -le "$((target_min + 10))" ]; then
+            if [ "$TOTAL_MIN" -ge "$target_min" ] && [ "$TOTAL_MIN" -le "$((target_min + 15))" ]; then
               IN_PERIODIC_WINDOW=true
               break
             fi
