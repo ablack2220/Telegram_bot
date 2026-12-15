@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHANNEL_ID = os.environ.get("TELEGRAM_CHAT_ID")
-GROUP_ID = os.environ.get("TELEGRAM_GROUP_ID") or "-1005901346519"
+GROUP_ID = os.environ.get("TELEGRAM_GROUP_ID")
 TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
 # ساعت باز شدن و بسته شدن دقیق سشن‌ها به وقت تهران
@@ -143,10 +143,12 @@ def main() -> None:
     for session_key, info in SESSIONS.items():
         open_h, open_m = info["open_tehran"]
         open_total_minutes = open_h * 60 + open_m
-        diff = now_total_minutes - open_total_minutes
 
-        # اگر در بازه 0 تا 44 دقیقه بعد از ساعت باز شدن سشن اجرا شود، پیام ارسال می‌شود
-        if 0 <= diff < 45:
+        # محاسبه اختلاف زمانی در مدار 24 ساعت (1440 دقیقه) برای مدیریت صحیح عبور از 00:00
+        diff = (now_total_minutes - open_total_minutes) % (24 * 60)
+
+        # بازه 0 تا 75 دقیقه برای پوشش اجراهای راس ساعت (مثل 00:30 تهران) و تأخیرهای احتمالی GitHub Actions
+        if 0 <= diff <= 75:
             opened_now.append(session_key)
 
     print(
