@@ -27,9 +27,9 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_GROUP_ID: ${{ secrets.TELEGRAM_GROUP_ID }}
           WATCH_CURRENCIES: ${{ secrets.WATCH_CURRENCIES }}
           ONLY_WATCHED: ${{ secrets.ONLY_WATCHED }}
-          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && 'periodic' || (github.run_number >= 0 && 'check') }}
         run: |
           HOUR_UTC=$(date -u +%H)
           MIN_UTC=$(date -u +%M)
