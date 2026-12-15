@@ -1,12 +1,21 @@
+import json
 import os
 import re
 import time
+from datetime import datetime, timedelta, timezone
 import requests
-from datetime import datetime, timezone, timedelta
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHANNEL_ID = os.environ.get("TELEGRAM_CHAT_ID")
-GROUP_ID = os.environ.get("TELEGRAM_GROUP_ID") or "-1005901346519"
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+
+# ارزهای مورد علاقه (با کاما جدا کن؛ برای همه ارزها خالی بگذار "")
+WATCH_CURRENCIES_RAW = os.environ.get("WATCH_CURRENCIES", "USD,EUR,GBP,CAD,JPY,AUD,NZD,CHF")
+ONLY_WATCHED = os.environ.get("ONLY_WATCHED", "false").lower() == "true"
+
+# بازه هشدار قبل از خبر مهم (به دقیقه)
+ALERT_WINDOW_MINUTES = 30
+
+STATE_FILE = "state.json"
 
 FEED_URLS = [
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
@@ -22,10 +31,42 @@ IMPACT_EMOJI = {
 }
 
 IMPACT_LABEL = {
-    "High": "قرمز (بالا)",
-    "Medium": "نارنجی (متوسط)",
-    "Low": "زرد (پایین)",
+    "High": "اهمیت بالا (قرمز)",
+    "Medium": "اهمیت متوسط (نارنجی)",
+    "Low": "اهمیت پایین (زرد)",
 }
+
+
+def load_state(today_str: str) -> dict:
+    default_state = {
+        "date": today_str,
+        "sent_alerts": [],
+        "eod_sent": False,
+    }
+    if not os.path.exists(STATE_FILE):
+        return default_state
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("date") != today_str:
+            return default_state
+        return {
+            "date": today_str,
+            "sent_alerts": data.get("sent_alerts", []),
+            "eod_sent": bool(data.get("eod_sent", False)),
+        }
+    except Exception as exc:
+        print("Failed to load state:", exc)
+        return default_state
+
+
+def save_state(state: dict) -> None:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def get_watched_set() -> set[str]:
+    return {c.strip().upper() for c in WATCH_CURRENCIES_RAW.split(",") if c.strip()}
 
 
 def parse_number(val: str | None) -> float | None:
@@ -36,8 +77,6 @@ def parse_number(val: str | None) -> float | None:
     if not match:
         return None
     num = float(match.group())
-    if "%" in cleaned:
-        return num
     if cleaned.endswith(("K", "k")):
         return num * 1_000
     if cleaned.endswith(("M", "m")):
@@ -47,113 +86,76 @@ def parse_number(val: str | None) -> float | None:
     return num
 
 
-def predict_currency_bias(ev: dict) -> dict:
-    title_l = (ev.get("title") or "").strip().lower()
-    country = (ev.get("country") or "").strip().upper() or "ارز"
+def analyze_event(ev: dict) -> str:
+    title = (ev.get("title") or "").strip()
+    title_l = title.lower()
+    country = (ev.get("country") or "").upper()
+    impact = ev.get("impact") or ""
     forecast_raw = (ev.get("forecast") or "").strip()
     previous_raw = (ev.get("previous") or "").strip()
 
+    notes = []
+
     f_num = parse_number(forecast_raw)
     p_num = parse_number(previous_raw)
-
-    is_inverse = any(k in title_l for k in ["unemployment", "jobless", "claims"])
-
-    bias_direction = "نامشخص (نیاز به عدد واقعی)"
-    bias_emoji = "⚖️"
-    reason_parts = []
-
     if f_num is not None and p_num is not None:
         if f_num > p_num:
-            if is_inverse:
-                bias_direction = f"احتمال فشار نزولی روی {country}"
-                bias_emoji = "📉"
-                reason_parts.append(
-                    f"پیش‌بینی ({forecast_raw}) از قبلی ({previous_raw}) بیشتر است؛ در شاخص‌های بیکاری/مطالبات بیکاری، افزایش عدد معمولاً به ضرر {country} است."
-                )
-            else:
-                bias_direction = f"احتمال تمایل صعودی برای {country}"
-                bias_emoji = "📈"
-                reason_parts.append(
-                    f"پیش‌بینی ({forecast_raw}) بالاتر از قبلی ({previous_raw}) است؛ رشد شاخص نسبت به دوره قبل معمولاً به نفع {country} عمل می‌کند."
-                )
+            notes.append(f"پیش‌بینی ({forecast_raw}) بالاتر از قبلی ({previous_raw}) است.")
         elif f_num < p_num:
-            if is_inverse:
-                bias_direction = f"احتمال تمایل صعودی برای {country}"
-                bias_emoji = "📈"
-                reason_parts.append(
-                    f"پیش‌بینی ({forecast_raw}) پایین‌تر از قبلی ({previous_raw}) است؛ کاهش نرخ بیکاری/مطالبات معمولاً {country} را تقویت می‌کند."
-                )
-            else:
-                bias_direction = f"احتمال فشار نزولی روی {country}"
-                bias_emoji = "📉"
-                reason_parts.append(
-                    f"پیش‌بینی ({forecast_raw}) پایین‌تر از قبلی ({previous_raw}) است؛ افت شاخص نسبت به قبل معمولاً فشار کاهشی روی {country} ایجاد می‌کند."
-                )
+            notes.append(f"پیش‌بینی ({forecast_raw}) پایین‌تر از قبلی ({previous_raw}) است.")
         else:
-            bias_direction = f"خنثی / حساس به غافلگیری برای {country}"
-            bias_emoji = "⚖️"
-            reason_parts.append(
-                f"پیش‌بینی ({forecast_raw}) برابر با عدد قبلی ({previous_raw}) است؛ واکنش بازار بیشتر به اختلاف عدد واقعی (Actual) با این سطح بستگی دارد."
-            )
-    else:
-        reason_parts.append(
-            "عدد پیش‌بینی یا قبلی به صورت عددی مشخص نیست؛ جهت حرکت به لحن خبر یا عدد واقعی بستگی دارد."
-        )
+            notes.append(f"پیش‌بینی ({forecast_raw}) هم‌سطح قبلی ({previous_raw}) است.")
 
     if any(k in title_l for k in ["cpi", "inflation", "pce"]):
-        scenario = f"اگر Actual > Forecast باشد معمولاً {country} تقویت می‌شود و اگر Actual < Forecast باشد {country} می‌تواند تضعیف شود."
+        notes.append(f"تورم: عدد واقعی بالاتر از پیش‌بینی معمولاً به نفع {country} و پایین‌تر می‌تواند فشار کاهشی برای {country} ایجاد کند.")
     elif any(k in title_l for k in [
         "interest rate", "rate statement", "fomc", "monetary policy",
         "boe", "ecb", "boj", "rba", "rbnz", "boc", "snb"
     ]):
-        scenario = f"پیام انقباضی/نرخ بالاتر معمولاً {country} را بالا می‌برد و پیام انبساطی/نرخ پایین‌تر می‌تواند {country} را پایین بکشد."
-    elif is_inverse:
-        scenario = f"اگر Actual کمتر از Forecast باشد معمولاً {country} صعودی‌تر می‌شود و اگر بیشتر باشد احتمال افت {country} بیشتر است."
-    elif any(k in title_l for k in ["non-farm", "nfp", "employment", "gdp", "pmi", "retail sales", "manufacturing", "services"]):
-        scenario = f"اگر Actual بالاتر از Forecast باشد معمولاً {country} تقویت می‌شود و اگر پایین‌تر باشد {country} می‌تواند افت کند."
+        notes.append(f"سیاست پولی/نرخ بهره: لحن/تصمیم هاوکیش معمولاً {country} را تقویت و لحن داویش می‌تواند آن را تضعیف کند.")
+    elif any(k in title_l for k in ["non-farm", "nfp", "employment", "unemployment", "jobless", "claims"]):
+        notes.append(f"بازار کار: کاهش نرخ بیکاری/مدعیان یا رشد اشتغال بالاتر از انتظار معمولاً از {country} حمایت می‌کند.")
+    elif "gdp" in title_l:
+        notes.append(f"رشد اقتصادی (GDP): رشد قوی‌تر از انتظار معمولاً به نفع {country} است.")
+    elif any(k in title_l for k in ["pmi", "retail sales", "manufacturing", "services", "industrial"]):
+        notes.append(f"فعالیت/خرده‌فروشی: اعداد بالاتر از انتظار معمولاً فضای مثبتی برای {country} می‌سازد.")
     else:
-        scenario = f"انحراف قوی Actual نسبت به Forecast تعیین‌کننده حرکت کوتاه‌مدت {country} خواهد بود."
+        notes.append(f"واکنش {country} به میزان انحراف عدد واقعی نسبت به پیش‌بینی و عدد قبلی بستگی دارد.")
 
-    return {
-        "bias_emoji": bias_emoji,
-        "bias_direction": bias_direction,
-        "detail": " ".join(reason_parts) + " " + scenario,
-    }
+    if impact == "High":
+        notes.append("چک‌لیست ریسک (قرمز): حجم را کنترل کن و در ثانیه‌های اول انتشار به دلیل اسپیک/اسلیپیج محتاط باش.")
+    elif impact == "Medium":
+        notes.append("چک‌لیست ریسک (نارنجی): در صورت انحراف شدید از پیش‌بینی می‌تواند نوسان قابل توجه بدهد.")
+    else:
+        notes.append("چک‌لیست ریسک (زرد): معمولاً نوسان محدودی دارد مگر غافلگیری آماری بزرگ باشد.")
+
+    return " ".join(notes)
 
 
-def send_to_chat(chat_id: str, label: str, text: str) -> None:
+def send_telegram_message(text: str) -> None:
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload = {
-        "chat_id": chat_id,
+        "chat_id": CHAT_ID,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
     resp = requests.post(url, json=payload, timeout=20)
-    print(f"Telegram [{label}] status:", resp.status_code, resp.text)
+    print("Telegram status:", resp.status_code, resp.text)
     resp.raise_for_status()
 
 
-def broadcast_message(text: str) -> None:
-    targets = []
-    if CHANNEL_ID and CHANNEL_ID.strip():
-        targets.append(("Channel", CHANNEL_ID.strip()))
-    if GROUP_ID and GROUP_ID.strip():
-        targets.append(("Group", GROUP_ID.strip()))
-
-    if not targets:
-        raise ValueError("هیچ مقصد معتبری در TELEGRAM_CHAT_ID یا TELEGRAM_GROUP_ID تنظیم نشده است.")
-
-    errors = []
-    for label, cid in targets:
-        try:
-            send_to_chat(cid, label, text)
-        except Exception as exc:
-            print(f"Failed sending to {label} ({cid}): {exc}")
-            errors.append(f"{label}: {exc}")
-
-    if errors and len(errors) == len(targets):
-        raise RuntimeError("ارسال به همه مقصدها با خطا مواجه شد: " + " | ".join(errors))
+def send_chunked(blocks: list[str]) -> None:
+    message = ""
+    for block in blocks:
+        candidate = f"{message}\n\n{block}" if message else block
+        if len(candidate) > 3800:
+            send_telegram_message(message)
+            message = block
+        else:
+            message = candidate
+    if message:
+        send_telegram_message(message)
 
 
 def fetch_events() -> list:
@@ -188,67 +190,106 @@ def fetch_events() -> list:
     raise RuntimeError(f"All feed endpoints failed. Last error: {last_error}")
 
 
+def format_event_block(dt: datetime, ev: dict, watched_set: set[str]) -> str:
+    impact = ev.get("impact", "")
+    emoji = IMPACT_EMOJI.get(impact, "🔹")
+    level_text = IMPACT_LABEL.get(impact, impact)
+    time_str = dt.strftime("%H:%M")
+    country = (ev.get("country") or "").upper()
+    star = " ⭐" if country in watched_set else ""
+    title = ev.get("title", "")
+    forecast = ev.get("forecast") or "-"
+    previous = ev.get("previous") or "-"
+    analysis = analyze_event(ev)
+
+    return (
+        f"{emoji} <b>{time_str}</b> | <b>{country}{star}</b> — <b>{title}</b>\n"
+        f"   وضعیت: <code>{level_text}</code>\n"
+        f"   پیش‌بینی: <code>{forecast}</code> | قبلی: <code>{previous}</code>\n"
+        f"   📌 <b>تحلیل و چک‌لیست:</b> {analysis}"
+    )
+
+
 def main() -> None:
-    if not TOKEN:
-        raise ValueError("TELEGRAM_TOKEN تنظیم نشده است.")
+    if not TOKEN or not CHAT_ID:
+        raise ValueError("TELEGRAM_TOKEN یا TELEGRAM_CHAT_ID تنظیم نشده است.")
 
     events = fetch_events()
-
     tehran_tz = timezone(timedelta(hours=3, minutes=30))
     now_tehran = datetime.now(tehran_tz)
     today_str = now_tehran.strftime("%Y-%m-%d")
+    watched_set = get_watched_set()
+    state = load_state(today_str)
 
-    selected = []
+    today_events = []
     for ev in events:
         impact = ev.get("impact")
         if impact not in ALLOWED_IMPACTS:
             continue
+        country = (ev.get("country") or "").upper()
+        if ONLY_WATCHED and watched_set and country not in watched_set:
+            continue
         dt = datetime.fromisoformat(ev["date"]).astimezone(tehran_tz)
         if dt.strftime("%Y-%m-%d") == today_str:
-            selected.append((dt, ev))
+            today_events.append((dt, ev))
 
-    print(f"Total events: {len(events)} | Today Low/Medium/High: {len(selected)}")
+    today_events.sort(key=lambda x: x[0])
+    print(f"Today events ({today_str}): {len(today_events)}")
 
-    if not selected:
-        broadcast_message(
-            f"📅 <b>تقویم اقتصادی امروز ({today_str})</b>\n\n"
-            f"خبری با وضعیت زرد، نارنجی یا قرمز برای امروز ثبت نشده است."
-        )
-        return
+    # 1) هشدار قبل از خبر مهم (High) در بازه 0 تا ALERT_WINDOW_MINUTES دقیقه آینده
+    upcoming_alerts = []
+    for dt, ev in today_events:
+        if ev.get("impact") != "High":
+            continue
+        diff_minutes = (dt - now_tehran).total_seconds() / 60.0
+        event_key = f"{dt.isoformat()}_{ev.get('country','')}_{ev.get('title','')}"
+        if 0 <= diff_minutes <= ALERT_WINDOW_MINUTES and event_key not in state["sent_alerts"]:
+            mins_left = max(1, int(round(diff_minutes)))
+            country = (ev.get("country") or "").upper()
+            title = ev.get("title", "")
+            forecast = ev.get("forecast") or "-"
+            previous = ev.get("previous") or "-"
+            upcoming_alerts.append(
+                f"🚨 <b>هشدار خبر مهم در ~{mins_left} دقیقه دیگر!</b>\n"
+                f"🕒 ساعت: <b>{dt.strftime('%H:%M')}</b> | ارز: <b>{country}</b>\n"
+                f"📰 خبر: <b>{title}</b>\n"
+                f"📊 پیش‌بینی: <code>{forecast}</code> | قبلی: <code>{previous}</code>\n"
+                f"🛡️ <i>چک‌لیست:</i> وضعیت حد ضرر و حجم را بررسی کن؛ از ورود هیجانی در ثانیه‌های اول بپرهیز."
+            )
+            state["sent_alerts"].append(event_key)
 
-    selected.sort(key=lambda x: x[0])
-    blocks = [f"📊 <b>تقویم اقتصادی و برآورد اثر روی ارز ({today_str})</b>\n"]
+    if upcoming_alerts:
+        send_chunked(upcoming_alerts)
 
-    for dt, ev in selected:
-        impact = ev.get("impact", "")
-        emoji = IMPACT_EMOJI.get(impact, "🔹")
-        level_text = IMPACT_LABEL.get(impact, impact)
-        time_str = dt.strftime("%H:%M")
-        country = ev.get("country", "")
-        title = ev.get("title", "")
-        forecast = ev.get("forecast") or "-"
-        previous = ev.get("previous") or "-"
-        pred = predict_currency_bias(ev)
-
-        blocks.append(
-            f"{emoji} <b>{time_str}</b> | <b>{country}</b> — <b>{title}</b>\n"
-            f"   شدت خبر: <code>{level_text}</code>\n"
-            f"   پیش‌بینی: <code>{forecast}</code> | قبلی: <code>{previous}</code>\n"
-            f"   {pred['bias_emoji']} <b>پیش‌بینی جهت ارز:</b> <b>{pred['bias_direction']}</b>\n"
-            f"   💡 <i>توضیح:</i> {pred['detail']}"
-        )
-
-    message = ""
-    for block in blocks:
-        candidate = f"{message}\n\n{block}" if message else block
-        if len(candidate) > 3800:
-            broadcast_message(message)
-            message = block
+    # 2) گزارش دوره‌ای تقویم روزانه (هر 6 ساعت یا اجرای دستی)
+    mode = os.environ.get("RUN_MODE", "periodic").lower()
+    if mode == "periodic":
+        if not today_events:
+            send_telegram_message(
+                f"📅 <b>تقویم اقتصادی امروز ({today_str})</b>\n\n"
+                f"خبری با وضعیت زرد، نارنجی یا قرمز برای امروز ثبت نشده است."
+            )
         else:
-            message = candidate
+            blocks = [f"📊 <b>تقویم اقتصادی و تحلیل امروز ({today_str})</b>\n"]
+            for dt, ev in today_events:
+                blocks.append(format_event_block(dt, ev, watched_set))
+            send_chunked(blocks)
 
-    if message:
-        broadcast_message(message)
+    # 3) گزارش پایان‌روز برای ژورنال معاملاتی (بعد از ساعت 22:30 تهران، یک‌بار در روز)
+    if (now_tehran.hour > 22 or (now_tehran.hour == 22 and now_tehran.minute >= 30)) and not state["eod_sent"]:
+        high_count = sum(1 for _, e in today_events if e.get("impact") == "High")
+        med_count = sum(1 for _, e in today_events if e.get("impact") == "Medium")
+        low_count = sum(1 for _, e in today_events if e.get("impact") == "Low")
+        eod_text = (
+            f"📓 <b>گزارش پایان‌روز و ژورنال معاملاتی ({today_str})</b>\n\n"
+            f"• تعداد کل خبرهای بررسی‌شده: <b>{len(today_events)}</b>\n"
+            f"• قرمز (High): <b>{high_count}</b> | نارنجی (Medium): <b>{med_count}</b> | زرد (Low): <b>{low_count}</b>\n\n"
+            f"✍️ <i>نکته مرور روز:</i> ببین کدام خبرها باعث حرکت واقعی روند شدند و در کدام‌ها پایبندی به مدیریت ریسک بهتر بود."
+        )
+        send_telegram_message(eod_text)
+        state["eod_sent"] = True
+
+    save_state(state)
 
 
 if __name__ == "__main__":
