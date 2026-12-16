@@ -285,7 +285,10 @@ def main() -> None:
         state["sent_alerts"].extend(new_alert_keys)
 
     if mode == "periodic":
-        slot_label = now_tehran.strftime("%H:%M")
+        slot_label = os.environ.get(
+    "REPORT_SLOT",
+    now_tehran.strftime("%H:%M")
+)
         if not today_events:
             send_telegram_message(
                 f"📅 <b>تقویم اقتصادی امروز ({today_str}) — نوبت {slot_label}</b>\n\n"
@@ -297,7 +300,7 @@ def main() -> None:
                 blocks.append(format_event_block(dt, ev, watched_set))
             send_chunked(blocks)
 
-    if (now_tehran.hour > 22 or (now_tehran.hour == 22 and now_tehran.minute >= 30)) and not state["eod_sent"]:
+    if mode == "eod" and not state["eod_sent"]:
         high_count = sum(1 for _, e in today_events if e.get("impact") == "High")
         med_count = sum(1 for _, e in today_events if e.get("impact") == "Medium")
         low_count = sum(1 for _, e in today_events if e.get("impact") == "Low")
