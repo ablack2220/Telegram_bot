@@ -1,23 +1,49 @@
+
 name: Forex Sessions Alert
 
 on:
   schedule:
-    # توکیو: 03:30 تهران = 00:00 UTC
+    # Tokyo: 03:30 Tehran
     - cron: '0 0 * * 1-5'
-    # لندن: 11:30 تهران = 08:00 UTC
+
+    # London: 11:30 Tehran
     - cron: '0 8 * * 1-5'
-    # نیویورک: 16:30 تهران = 13:00 UTC
+
+    # New York: 16:30 Tehran
     - cron: '0 13 * * 1-5'
-    # سیدنی: 23:30 تهران = 20:00 UTC (یکشنبه تا پنجشنبه به وقت UTC)
+
+    # Sydney: 23:30 Tehran
     - cron: '0 20 * * 0-4'
+
   workflow_dispatch:
+    inputs:
+      session:
+        description: "Select session for manual testing"
+        required: true
+        type: choice
+        options:
+          - Tokyo
+          - London
+          - New York
+          - Sydney
+
+concurrency:
+  group: forex-sessions-alert
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   check-sessions:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -27,9 +53,65 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run sessions_bot.py
+      - name: Select session
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
+          MANUAL_SESSION: ${{ inputs.session }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            SESSION="$MANUAL_SESSION"
+          else
+            case "$SCHEDULE_EXPR" in
+              "0 0 * * 1-5")
+                SESSION="Tokyo"
+                ;;
+              "0 8 * * 1-5")
+                SESSION="London"
+                ;;
+              "0 13 * * 1-5")
+                SESSION="New York"
+                ;;
+              "0 20 * * 0-4")
+                SESSION="Sydney"
+                ;;
+              *)
+                echo "Unknown schedule: $SCHEDULE_EXPR"
+                exit 1
+                ;;
+            esac
+          fi
+
+          echo "SESSION_KEY=$SESSION" >> "$GITHUB_ENV"
+          echo "Selected session: $SESSION"
+
+      - name: Run sessions bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_GROUP_ID: ${{ secrets.TELEGRAM_GROUP_ID }}
         run: python sessions_bot.py
+
+      - name: Save session state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add sessions_state.json
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update sessions alert state"
+
+            for attempt in 1 2 3; do
+              if git pull --rebase origin "$GITHUB_REF_NAME" &&
+                 git push origin "HEAD:$GITHUB_REF_NAME"; then
+                echo "Session state saved."
+                exit 0
+              fi
+
+              sleep 5
+            done
+
+            echo "Failed to save session state."
+            exit 1
+          fi
