@@ -1,11 +1,13 @@
+
 name: ForexFactory to Telegram
 
 on:
   schedule:
-    # 05:30 UTC = 09:00 Tehran
-    # 11:30 UTC = 15:00 Tehran
-    # 14:30 UTC = 18:00 Tehran
-    - cron: '30 5,11,14 * * *'
+    - cron: '30 5 * * *'
+    - cron: '30 11 * * *'
+    - cron: '30 14 * * *'
+    - cron: '0 19 * * *'
+
   workflow_dispatch:
 
 concurrency:
@@ -18,9 +20,13 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -30,7 +36,46 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run python bot.py
+      - name: Select execution mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_EXPR: ${{ github.event.schedule }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "RUN_MODE=periodic" >> "$GITHUB_ENV"
+            echo "REPORT_SLOT=MANUAL" >> "$GITHUB_ENV"
+
+          else
+            case "$SCHEDULE_EXPR" in
+
+              "30 5 * * *")
+                echo "RUN_MODE=periodic" >> "$GITHUB_ENV"
+                echo "REPORT_SLOT=09:00" >> "$GITHUB_ENV"
+                ;;
+
+              "30 11 * * *")
+                echo "RUN_MODE=periodic" >> "$GITHUB_ENV"
+                echo "REPORT_SLOT=15:00" >> "$GITHUB_ENV"
+                ;;
+
+              "30 14 * * *")
+                echo "RUN_MODE=periodic" >> "$GITHUB_ENV"
+                echo "REPORT_SLOT=18:00" >> "$GITHUB_ENV"
+                ;;
+
+              "0 19 * * *")
+                echo "RUN_MODE=eod" >> "$GITHUB_ENV"
+                echo "REPORT_SLOT=22:30" >> "$GITHUB_ENV"
+                ;;
+
+              *)
+                echo "Unknown schedule: $SCHEDULE_EXPR"
+                exit 1
+                ;;
+            esac
+          fi
+
+      - name: Run Python bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -38,45 +83,31 @@ jobs:
           WATCH_CURRENCIES: ${{ secrets.WATCH_CURRENCIES }}
           ONLY_WATCHED: ${{ secrets.ONLY_WATCHED }}
         run: |
-          HOUR_UTC=$(date -u +%H)
-          MIN_UTC=$(date -u +%M)
-          TOTAL_MIN=$((10#$HOUR_UTC * 60 + 10#$MIN_UTC))
-
-          # پنجره‌های ۱۵ دقیقه‌ای برای 05:30، 11:30 و 14:30 UTC
-          # تا اگر cron تا ۱۵ دقیقه تاخیر داشت، باز هم گزارش periodic ارسال شود
-          IN_PERIODIC_WINDOW=false
-          for target_hm in "5:30" "11:30" "14:30"; do
-            t_hour="${target_hm%%:*}"
-            t_min="${target_hm##*:}"
-            target_min=$((10#$t_hour * 60 + 10#$t_min))
-            if [ "$TOTAL_MIN" -ge "$target_min" ] && [ "$TOTAL_MIN" -le "$((target_min + 15))" ]; then
-              IN_PERIODIC_WINDOW=true
-              break
-            fi
-          done
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$IN_PERIODIC_WINDOW" = "true" ]; then
-            export RUN_MODE="periodic"
-          else
-            export RUN_MODE="alert_only"
-          fi
-
-          echo "UTC time: ${HOUR_UTC}:${MIN_UTC} | Selected RUN_MODE: ${RUN_MODE}"
+          echo "Mode: $RUN_MODE"
+          echo "Report slot: $REPORT_SLOT"
           python bot.py
 
-      - name: Save state if changed
+      - name: Save state
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json || true
-          if ! git diff --staged --quiet; then
-            git commit -m "Update alert/EOD state"
+
+          git add state.json
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update bot state"
+
             for attempt in 1 2 3; do
-              if git pull --rebase --autostash origin "$(git rev-parse --abbrev-ref HEAD)" && git push; then
-                echo "State pushed successfully on attempt ${attempt}."
-                break
+              if git pull --rebase origin "$GITHUB_REF_NAME" &&
+                 git push origin "HEAD:$GITHUB_REF_NAME"; then
+                echo "State saved successfully."
+                exit 0
               fi
-              echo "Push attempt ${attempt} failed, retrying..."
-              sleep 3
+
+              echo "Push attempt $attempt failed."
+              sleep 5
             done
+
+            echo "Failed to save state."
+            exit 1
           fi
